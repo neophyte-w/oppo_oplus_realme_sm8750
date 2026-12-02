@@ -7,6 +7,8 @@ env:
   SUB_VERSION: '118_mtk'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
   CCACHE_KEY: ccache-ecsv4-mtk_6.6.118
+  SUKISU_CI_VERSION: '35134'
+  SUKISU_CI_UAPI: '6'
 
 on:
   workflow_dispatch:
@@ -259,7 +261,7 @@ jobs:
         run: |
           # 进入内核工作目录
           cd kernel_workspace
-          if [[ ${{ github.event.inputs.ksu_type }} == "sukisu" || ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
+          if [[ ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
             echo "正在配置BakaSU（由于SukiSU长期未维护无法正常编译，且BakaSU兼容sukisu管理器，故SukiSU源码仓库已重定向为bakasu）..."
             curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/refs/heads/main/kernel/setup.sh" | bash -s main
             echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
@@ -269,6 +271,15 @@ jobs:
             # 存储版本号到 GitHub 环境变量
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
+          elif [[ ${{ github.event.inputs.ksu_type }} == "sukisu" ]]; then
+            echo "正在配置 SukiSU Nova（builtin 分支）..."
+            curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s builtin
+            echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
+            cd ./KernelSU
+            KSU_VERSION=${{ env.SUKISU_CI_VERSION }}
+            KSU_UAPI_VERSION=${{ env.SUKISU_CI_UAPI }}
+            echo "KSUVER=${KSU_VERSION}-${KSU_UAPI_VERSION}" >> $GITHUB_ENV
+            echo "ksuver=${KSU_VERSION}-${KSU_UAPI_VERSION}" >> $GITHUB_OUTPUT
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
             echo "正在配置KernelSU Next..."
             curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
@@ -295,6 +306,30 @@ jobs:
           else
             echo "已选择无内置KernelSU模式，跳过KernelSU配置..."
           fi
+
+      - name: 固定 SukiSU Nova 版本号
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          cd kernel_workspace
+          python3 - <<'PY'
+          import os, re
+          for p in ('common/drivers/kernelsu/Kbuild', 'common/drivers/kernelsu/Makefile'):
+              if os.path.exists(p):
+                  s = open(p).read()
+                  s = re.sub(r'^KSU_VERSION\s*:=.*$', 'KSU_VERSION := 35134', s, flags=re.M)
+                  open(p, 'w').write(s)
+          PY
+          grep -Rn '^KSU_VERSION' common/drivers/kernelsu/Kbuild common/drivers/kernelsu/Makefile 2>/dev/null | head || true
+
+      - name: 启用 Seccomp 过滤模式
+        run: |
+          cd kernel_workspace
+          f=./common/arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_SECCOMP=/d; /^# CONFIG_SECCOMP is not set/d' "$f"
+          sed -i '/^CONFIG_SECCOMP_FILTER=/d; /^# CONFIG_SECCOMP_FILTER is not set/d' "$f"
+          echo "CONFIG_SECCOMP=y" >> "$f"
+          echo "CONFIG_SECCOMP_FILTER=y" >> "$f"
+          grep -nE '^CONFIG_SECCOMP(_FILTER)?=' "$f"
 
       - name: 应用 KernelSU & SUSFS 补丁
         if: inputs.susfs_enable
@@ -566,6 +601,21 @@ jobs:
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
            
+      - name: 集成 NoMount（VFS 重定向，内建随源码编译）
+        run: |
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/maxsteeel/nomount/dev/kernel/setup.sh" -o /tmp/nomount_setup.sh
+          bash /tmp/nomount_setup.sh
+          f=./common/arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_NOMOUNT=/d; /^# CONFIG_NOMOUNT is not set/d' "$f"
+          echo "CONFIG_NOMOUNT=y" >> "$f"
+          echo "--- fs/Makefile ---"
+          grep -n 'nomount' common/fs/Makefile
+          echo "--- fs/Kconfig ---"
+          grep -n 'fs/nomount/Kconfig' common/fs/Kconfig
+          echo "--- defconfig ---"
+          grep -n '^CONFIG_NOMOUNT=' "$f"
+
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -650,6 +700,36 @@ jobs:
           echo "编译后空间:"
           df -h
 
+      - name: 校验隐藏功能与插件是否真正编入
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          cfg=out/.config
+          echo "== 必需配置 =="
+          for k in CONFIG_KSU CONFIG_SECCOMP CONFIG_SECCOMP_FILTER CONFIG_NOMOUNT CONFIG_KEYS; do
+            if ! grep -qx "${k}=y" "$cfg"; then
+              echo "::error::缺少 ${k}=y"
+              exit 1
+            fi
+            echo "  OK ${k}=y"
+          done
+          echo "== SUSFS =="
+          if grep -qx 'CONFIG_KSU_SUSFS=y' "$cfg"; then
+            echo "  OK CONFIG_KSU_SUSFS=y"
+          else
+            echo "  WARN SUSFS 未启用（输入为 false 时属预期）"
+          fi
+          echo "== NoMount 编译产物 =="
+          if [ ! -f out/fs/nomount/nomount.o ]; then
+            echo "::error::NoMount 未编译进内核"
+            exit 1
+          fi
+          echo "  OK out/fs/nomount/nomount.o"
+          echo "== Seccomp 真过滤能力 =="
+          grep -q '^CONFIG_SECCOMP_FILTER=y' "$cfg"
+          echo "  OK 支持 SECCOMP_MODE_FILTER"
+          echo "校验完成"
+
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
@@ -671,6 +751,8 @@ jobs:
           
       - name: 克隆 AnyKernel3 并打包
         id: create_zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd kernel_workspace
           git clone https://github.com/cctv18/AnyKernel3 --depth=1
@@ -698,6 +780,34 @@ jobs:
           if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
             wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
           fi
+          # NoMount 用户态 metamodule（与内核同源的官方 Release）
+          echo "正在获取 NoMount metamodule..."
+          gh release download -R maxsteeel/nomount -p 'NoMount-*.zip' -D . --clobber
+          mv NoMount-*.zip nomount.zip
+          unzip -l nomount.zip | grep -q 'module.prop'
+          echo "NoMount metamodule 已就绪: $(ls -l nomount.zip)"
+          # 强制开机启用隐藏功能：作者提供的 force_feature 内核启动参数
+          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:1"' anykernel.sh
+          # 随包自动安装 NoMount metamodule（沿用 zram/kpn 的安装方式）
+          cat >> anykernel.sh <<'AK3NOMOUND'
+          if [ -f "$AKHOME/nomount.zip" ]; then
+              MODULE_PATH="$AKHOME/nomount.zip"
+              KSUD_PATH="/data/adb/ksud"
+              if [ -f "$KSUD_PATH" ]; then
+                  ui_print "Installing NoMount Metamodule..."
+                  /data/adb/ksud module install "$MODULE_PATH"
+                  ui_print "Installation Complete!"
+              else
+                  ui_print "KSUD Not Found, skipping NoMount installation..."
+              fi
+          else
+              ui_print "NoMount module Not Found, skipping NoMount installation..."
+          fi
+          AK3NOMOUND
+          echo "--- anykernel.sh force_feature ---"
+          grep -n 'force_feature' anykernel.sh
+          echo "--- anykernel.sh nomount ---"
+          grep -n 'nomount' anykernel.sh
           if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
             AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip
           else
