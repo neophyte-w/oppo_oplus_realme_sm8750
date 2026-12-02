@@ -336,11 +336,11 @@ jobs:
           p = 'common/drivers/kernelsu/kbuild-config/compat.mk'
           s = open(p).read()
           old = 'grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h'
-          new = 'grep -q "avc_has_perm(struct selinux_state" $(srctree)/security/selinux/include/avc.h'
+          new = r'grep -q "struct selinux_state \*state, u32 ssid" $(srctree)/security/selinux/include/avc.h'
           if old in s:
               s = s.replace(old, new, 1)
               open(p, 'w').write(s)
-              print('compat probe updated: selinux_state presence -> avc_has_perm signature')
+              print('compat probe updated: state struct presence -> real avc_has_perm signature')
           elif new in s:
               print('compat probe already updated')
           else:
