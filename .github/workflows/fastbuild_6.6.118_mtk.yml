@@ -321,6 +321,34 @@ jobs:
           PY
           grep -Rn '^KSU_VERSION' common/drivers/kernelsu/Kbuild common/drivers/kernelsu/Makefile 2>/dev/null | head || true
 
+      - name: 修正 AVC 兼容探测（对齐内核真实签名）
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          cd kernel_workspace
+          f=common/drivers/kernelsu/kbuild-config/compat.mk
+          if [ ! -f "$f" ]; then
+            echo "::error::找不到 $f"
+            exit 1
+          fi
+          echo "修改前："
+          grep -n 'KSU_COMPAT_HAS_SELINUX_STATE' "$f" || true
+          python3 - <<'PY'
+          p = 'common/drivers/kernelsu/kbuild-config/compat.mk'
+          s = open(p).read()
+          old = 'grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h'
+          new = 'grep -q "avc_has_perm(struct selinux_state" $(srctree)/security/selinux/include/avc.h'
+          if old in s:
+              s = s.replace(old, new, 1)
+              open(p, 'w').write(s)
+              print('compat probe updated: selinux_state presence -> avc_has_perm signature')
+          elif new in s:
+              print('compat probe already updated')
+          else:
+              raise SystemExit('compat probe pattern not found')
+          PY
+          echo "修改后："
+          grep -n 'KSU_COMPAT_HAS_SELINUX_STATE' "$f" || true
+
       - name: 启用 Seccomp 过滤模式
         run: |
           cd kernel_workspace
