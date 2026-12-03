@@ -374,28 +374,27 @@ jobs:
           )
           if old in s:
               s = s.replace(old, new, 1)
-              print('patch_ro_slot: translation patched')
-          elif '__pa_symbol(base)' in s:
-              print('patch_ro_slot: already patched')
-          else:
+          elif '__pa_symbol(base)' not in s:
               raise SystemExit('patch_ro_slot pattern not found')
           old2 = '\tint ret = patch_ptr_slot_kick_cpu_safe(target_slot, (void *)new_ptr);'
           new2 = (
-              '\t/* arm64 rejects vmalloc addresses in copy_to_kernel_nofault(); the vmap\n'
-              '\t * alias is a normal kernel mapping, so write through it directly. */\n'
               '\tpatch_ptr_slot_kick_cpu(target_slot, (void *)new_ptr);\n'
-              '\tint ret = (*(volatile uintptr_t *)target_slot == (uintptr_t)new_ptr) ? 0 : -EFAULT;'
+              '\tvoid *nm_got = *(volatile void **)target_slot;\n'
+              '\tpr_info("vmap_patch: base=0x%lx phys=0x%llx alias=0x%lx off=0x%lx slot=0x%lx want=0x%lx got=0x%lx\\n",\n'
+              '\t\t(unsigned long)base, (unsigned long long)phys, (unsigned long)writable_addr,\n'
+              '\t\t(unsigned long)offset, (unsigned long)target_slot,\n'
+              '\t\t(unsigned long)new_ptr, (unsigned long)nm_got);\n'
+              '\tint ret = (nm_got == (void *)new_ptr) ? 0 : -EFAULT;'
           )
           if old2 in s:
               s = s.replace(old2, new2, 1)
-              print('vmap write: direct write patched')
-          elif 'patch_ptr_slot_kick_cpu(target_slot' in s:
-              print('vmap write: already patched')
-          else:
+          elif 'nm_got' not in s:
               raise SystemExit('vmap write pattern not found')
           open(p, 'w').write(s)
+          print('patched ok')
           PY
-          grep -n 'patch_ptr_slot_kick_cpu(target_slot' "$f" || true
+          echo "--- 打补丁后的函数 ---"
+          sed -n '/patch_ro_slot_vmap(uintptr_t/,/^}/p' "$f" | head -50
 
       - name: 启用 Seccomp 过滤模式
         run: |
