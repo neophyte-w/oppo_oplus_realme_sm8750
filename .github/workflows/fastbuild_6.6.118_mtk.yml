@@ -409,8 +409,8 @@ jobs:
           needle = '\tksu_susfs_selinux_hide_init();'
           if needle not in s:
               raise SystemExit('ksu_susfs_selinux_hide_init() not found')
-          tail = s.split(needle, 1)[1][:120]
-          if 'init_arm64_selinux_hide();' in tail:
+          tail = s.split(needle, 1)[1]
+          if tail.startswith('\n\tinit_arm64_selinux_hide();'):
               print('arm64 hooks: already enabled')
           else:
               s = s.replace(needle, needle + '\n\tinit_arm64_selinux_hide();', 1)
