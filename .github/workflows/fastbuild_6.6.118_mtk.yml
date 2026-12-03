@@ -394,6 +394,31 @@ jobs:
           PY
           sed -n '/patch_ro_slot_vmap(uintptr_t/,/^}/p' "$f" | tail -20
 
+      - name: 启用 arm64 SELinux 隐藏钩子（SUSFS 分支下被跳过）
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          cd kernel_workspace
+          f=common/drivers/kernelsu/feature/selinux_hide.c
+          if [ ! -f "$f" ]; then
+            echo "::error::找不到 $f"
+            exit 1
+          fi
+          python3 - <<'PY'
+          p = 'common/drivers/kernelsu/feature/selinux_hide.c'
+          s = open(p).read()
+          needle = '\tksu_susfs_selinux_hide_init();'
+          if needle not in s:
+              raise SystemExit('ksu_susfs_selinux_hide_init() not found')
+          tail = s.split(needle, 1)[1][:120]
+          if 'init_arm64_selinux_hide();' in tail:
+              print('arm64 hooks: already enabled')
+          else:
+              s = s.replace(needle, needle + '\n\tinit_arm64_selinux_hide();', 1)
+              open(p, 'w').write(s)
+              print('arm64 hooks: enabled alongside the SUSFS bridge')
+          PY
+          grep -n -A2 'ksu_susfs_selinux_hide_init' "$f" | head -8
+
       - name: 启用 Seccomp 过滤模式
         run: |
           cd kernel_workspace
