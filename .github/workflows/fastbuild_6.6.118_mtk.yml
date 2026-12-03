@@ -358,8 +358,6 @@ jobs:
             echo "::error::找不到 $f"
             exit 1
           fi
-          echo "修改前："
-          grep -n 'phys_to_page(__pa(base))' "$f" || true
           python3 - <<'PY'
           p = 'common/drivers/kernelsu/hook/vmap_patch.h'
           s = open(p).read()
@@ -368,28 +366,31 @@ jobs:
               '#ifdef MODULE\n'
               '\tstruct page *page = phys_to_page(__pa(base));\n'
               '#else\n'
-              '\t/*\n'
-              '\t * 39-bit VA + KASLR kernels map the image outside the linear map,\n'
-              '\t * so __pa() cannot translate image/.rodata addresses. Use\n'
-              '\t * __pa_symbol() inside the image and __pa() elsewhere.\n'
-              '\t */\n'
               '\textern char _stext[], _end[];\n'
               '\tphys_addr_t phys = (base >= (uintptr_t)_stext && base < (uintptr_t)_end)\n'
               '\t\t? __pa_symbol(base) : __pa(base);\n'
+              '\tpr_info("vmap_patch: base=0x%lx stext=0x%lx end=0x%lx phys=0x%llx sym=%d\\n",\n'
+              '\t\t(unsigned long)base, (unsigned long)_stext, (unsigned long)_end,\n'
+              '\t\t(unsigned long long)phys,\n'
+              '\t\t(base >= (uintptr_t)_stext && base < (uintptr_t)_end));\n'
               '\tstruct page *page = phys_to_page(phys);\n'
               '#endif\n'
           )
           if old in s:
               s = s.replace(old, new, 1)
-              open(p, 'w').write(s)
-              print('patch_ro_slot: kernel-image translation fixed')
+              print('patch_ro_slot: translation patched (with debug)')
           elif '__pa_symbol(base)' in s:
-              print('patch_ro_slot: already fixed')
+              print('patch_ro_slot: already patched')
           else:
               raise SystemExit('patch_ro_slot pattern not found')
+          old2 = '\tint ret = patch_ptr_slot_kick_cpu_safe(target_slot, (void *)new_ptr);'
+          new2 = (old2 + '\n'
+                  '\tpr_info("vmap_patch: alias=0x%lx ret=%d\\n", (unsigned long)target_slot, ret);')
+          if old2 in s and 'vmap_patch: alias=' not in s:
+              s = s.replace(old2, new2, 1)
+          open(p, 'w').write(s)
           PY
-          echo "修改后："
-          grep -n '__pa_symbol(base)' "$f" || true
+          grep -n 'vmap_patch:' "$f" || true
 
       - name: 启用 Seccomp 过滤模式
         run: |
