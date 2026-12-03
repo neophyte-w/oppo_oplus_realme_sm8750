@@ -369,28 +369,33 @@ jobs:
               '\textern char _stext[], _end[];\n'
               '\tphys_addr_t phys = (base >= (uintptr_t)_stext && base < (uintptr_t)_end)\n'
               '\t\t? __pa_symbol(base) : __pa(base);\n'
-              '\tpr_info("vmap_patch: base=0x%lx stext=0x%lx end=0x%lx phys=0x%llx sym=%d\\n",\n'
-              '\t\t(unsigned long)base, (unsigned long)_stext, (unsigned long)_end,\n'
-              '\t\t(unsigned long long)phys,\n'
-              '\t\t(base >= (uintptr_t)_stext && base < (uintptr_t)_end));\n'
               '\tstruct page *page = phys_to_page(phys);\n'
               '#endif\n'
           )
           if old in s:
               s = s.replace(old, new, 1)
-              print('patch_ro_slot: translation patched (with debug)')
+              print('patch_ro_slot: translation patched')
           elif '__pa_symbol(base)' in s:
               print('patch_ro_slot: already patched')
           else:
               raise SystemExit('patch_ro_slot pattern not found')
           old2 = '\tint ret = patch_ptr_slot_kick_cpu_safe(target_slot, (void *)new_ptr);'
-          new2 = (old2 + '\n'
-                  '\tpr_info("vmap_patch: alias=0x%lx ret=%d\\n", (unsigned long)target_slot, ret);')
-          if old2 in s and 'vmap_patch: alias=' not in s:
+          new2 = (
+              '\t/* arm64 rejects vmalloc addresses in copy_to_kernel_nofault(); the vmap\n'
+              '\t * alias is a normal kernel mapping, so write through it directly. */\n'
+              '\tpatch_ptr_slot_kick_cpu(target_slot, (void *)new_ptr);\n'
+              '\tint ret = (*(volatile uintptr_t *)target_slot == (uintptr_t)new_ptr) ? 0 : -EFAULT;'
+          )
+          if old2 in s:
               s = s.replace(old2, new2, 1)
+              print('vmap write: direct write patched')
+          elif 'patch_ptr_slot_kick_cpu(target_slot' in s:
+              print('vmap write: already patched')
+          else:
+              raise SystemExit('vmap write pattern not found')
           open(p, 'w').write(s)
           PY
-          grep -n 'vmap_patch:' "$f" || true
+          grep -n 'patch_ptr_slot_kick_cpu(target_slot' "$f" || true
 
       - name: 启用 Seccomp 过滤模式
         run: |
