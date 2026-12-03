@@ -874,8 +874,6 @@ jobs:
               ui_print "NoMount module Not Found, skipping NoMount installation..."
           fi
           AK3NOMOUND
-          echo "--- anykernel.sh force_feature ---"
-          grep -n 'force_feature' anykernel.sh
           echo "--- anykernel.sh nomount ---"
           grep -n 'nomount' anykernel.sh
           if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
