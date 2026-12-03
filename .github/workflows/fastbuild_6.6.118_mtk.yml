@@ -379,20 +379,16 @@ jobs:
           old2 = '\tint ret = patch_ptr_slot_kick_cpu_safe(target_slot, (void *)new_ptr);'
           new2 = (
               '\tpatch_ptr_slot_kick_cpu(target_slot, (void *)new_ptr);\n'
-              '\tvoid *nm_alias = *(volatile void **)target_slot;\n'
-              '\tvoid *nm_orig = *(volatile void **)slot_ptr;\n'
-              '\tpr_info("vmap_patch: alias_got=0x%lx orig_got=0x%lx want=0x%lx\\n",\n'
-              '\t\t(unsigned long)nm_alias, (unsigned long)nm_orig, (unsigned long)new_ptr);\n'
-              '\tint ret = (nm_orig == (void *)new_ptr) ? 0 : -EFAULT;'
+              '\tint ret = (*(volatile void **)target_slot == (void *)new_ptr) ? 0 : -EFAULT;'
           )
           if old2 in s:
               s = s.replace(old2, new2, 1)
-          elif 'nm_orig' not in s:
+          elif 'patch_ptr_slot_kick_cpu(target_slot' not in s:
               raise SystemExit('vmap write pattern not found')
           open(p, 'w').write(s)
-          print('patched ok')
+          print('vmap_patch patched')
           PY
-          sed -n '/patch_ro_slot_vmap(uintptr_t/,/^}/p' "$f" | tail -20
+          sed -n '/patch_ro_slot_vmap(uintptr_t/,/^}/p' "$f" | tail -12
 
       - name: 启用 arm64 SELinux 隐藏钩子（SUSFS 分支下被跳过）
         if: inputs.ksu_type == 'sukisu'
