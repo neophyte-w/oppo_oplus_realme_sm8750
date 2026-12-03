@@ -349,6 +349,48 @@ jobs:
           echo "修改后："
           grep -n 'KSU_COMPAT_HAS_SELINUX_STATE' "$f" || true
 
+      - name: 修正 patch_ro_slot 的内核映像地址换算
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          cd kernel_workspace
+          f=common/drivers/kernelsu/hook/vmap_patch.h
+          if [ ! -f "$f" ]; then
+            echo "::error::找不到 $f"
+            exit 1
+          fi
+          echo "修改前："
+          grep -n 'phys_to_page(__pa(base))' "$f" || true
+          python3 - <<'PY'
+          p = 'common/drivers/kernelsu/hook/vmap_patch.h'
+          s = open(p).read()
+          old = '\tstruct page *page = phys_to_page(__pa(base));'
+          new = (
+              '#ifdef MODULE\n'
+              '\tstruct page *page = phys_to_page(__pa(base));\n'
+              '#else\n'
+              '\t/*\n'
+              '\t * 39-bit VA + KASLR kernels map the image outside the linear map,\n'
+              '\t * so __pa() cannot translate image/.rodata addresses. Use\n'
+              '\t * __pa_symbol() inside the image and __pa() elsewhere.\n'
+              '\t */\n'
+              '\textern char _stext[], _end[];\n'
+              '\tphys_addr_t phys = (base >= (uintptr_t)_stext && base < (uintptr_t)_end)\n'
+              '\t\t? __pa_symbol(base) : __pa(base);\n'
+              '\tstruct page *page = phys_to_page(phys);\n'
+              '#endif\n'
+          )
+          if old in s:
+              s = s.replace(old, new, 1)
+              open(p, 'w').write(s)
+              print('patch_ro_slot: kernel-image translation fixed')
+          elif '__pa_symbol(base)' in s:
+              print('patch_ro_slot: already fixed')
+          else:
+              raise SystemExit('patch_ro_slot pattern not found')
+          PY
+          echo "修改后："
+          grep -n '__pa_symbol(base)' "$f" || true
+
       - name: 启用 Seccomp 过滤模式
         run: |
           cd kernel_workspace
@@ -814,8 +856,8 @@ jobs:
           mv NoMount-*.zip nomount.zip
           unzip -l nomount.zip | grep -q 'module.prop'
           echo "NoMount metamodule 已就绪: $(ls -l nomount.zip)"
-          # 强制开机启用隐藏功能：作者提供的 force_feature 内核启动参数
-          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:1"' anykernel.sh
+          # force_feature 启动参数在本机型会冲掉 boot cmdline 区域（内核日志出现二进制垃圾），
+          # 且作者的 selinux_hide / avc_spoof 默认即为 true，故不在此注入。
           # 随包自动安装 NoMount metamodule（沿用 zram/kpn 的安装方式）
           cat >> anykernel.sh <<'AK3NOMOUND'
           if [ -f "$AKHOME/nomount.zip" ]; then
