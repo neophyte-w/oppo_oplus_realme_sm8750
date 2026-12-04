@@ -390,30 +390,102 @@ jobs:
           PY
           sed -n '/patch_ro_slot_vmap(uintptr_t/,/^}/p' "$f" | tail -12
 
-      - name: 启用 arm64 SELinux 隐藏钩子（SUSFS 分支下被跳过）
+      - name: 备份策略作答（/context /access 返回干净设备的结果）
         if: inputs.ksu_type == 'sukisu'
         run: |
-          cd kernel_workspace
-          f=common/drivers/kernelsu/feature/selinux_hide.c
-          if [ ! -f "$f" ]; then
-            echo "::error::找不到 $f"
+          set -e
+          src="$GITHUB_WORKSPACE/patches/sepol_answer.c"
+          dst="kernel_workspace/common/drivers/kernelsu/feature/sepol_answer.c"
+          if [ ! -f "$src" ]; then
+            echo "::error::缺少 patches/sepol_answer.c"
             exit 1
           fi
+          cp "$src" "$dst"
+          echo "  copied sepol_answer.c ($(wc -l < "$dst") lines)"
           python3 - <<'PY'
-          p = 'common/drivers/kernelsu/feature/selinux_hide.c'
-          s = open(p).read()
-          needle = '\tksu_susfs_selinux_hide_init();'
-          if needle not in s:
-              raise SystemExit('ksu_susfs_selinux_hide_init() not found')
-          tail = s.split(needle, 1)[1]
-          if tail.startswith('\n\tinit_arm64_selinux_hide();'):
-              print('arm64 hooks: already enabled')
-          else:
-              s = s.replace(needle, needle + '\n\tinit_arm64_selinux_hide();', 1)
-              open(p, 'w').write(s)
-              print('arm64 hooks: enabled alongside the SUSFS bridge')
+          from pathlib import Path
+
+          root = Path('kernel_workspace/common/drivers/kernelsu')
+
+          u = root / 'core' / 'unity.h'
+          s = u.read_text()
+          if 'feature/sepol_answer.c' not in s:
+              anchor = '#include "feature/selinux_hide.c"\n'
+              if anchor not in s:
+                  raise SystemExit('unity anchor not found')
+              s = s.replace(anchor, anchor + '#include "feature/sepol_answer.c"\n', 1)
+              u.write_text(s)
+              print('  unity.h: include added')
+
+          r = root / 'selinux' / 'rules.c'
+          s = r.read_text()
+          if 'struct selinux_policy *backup_sepolicy;' not in s:
+              decl = 'void apply_kernelsu_rules(void);'
+              if decl in s:
+                  s = s.replace(decl, 'struct selinux_policy *backup_sepolicy;\n'
+                                      'void ksu_sepol_answer_init(void);\n' + decl, 1)
+              else:
+                  i = s.index('#include')
+                  s = s[:i] + 'struct selinux_policy *backup_sepolicy;\n' \
+                      'void ksu_sepol_answer_init(void);\n' + s[i:]
+              print('  rules.c: backup global added')
+
+          if 'backup_sepolicy = ksu_dup_sepolicy(old_pol);' not in s:
+              old = ('\told_pol = rcu_dereference_protected(selinux_state.policy, '
+                     'lockdep_is_held(&selinux_state.policy_mutex));\n\tpol = ksu_dup_sepolicy(old_pol);')
+              blk = (
+                  '\told_pol = rcu_dereference_protected(selinux_state.policy, '
+                  'lockdep_is_held(&selinux_state.policy_mutex));\n'
+                  '\tif (!backup_sepolicy) {\n'
+                  '\t\tbackup_sepolicy = ksu_dup_sepolicy(old_pol);\n'
+                  '\t\tif (IS_ERR(backup_sepolicy)) {\n'
+                  '\t\t\tpr_err("sepol_answer: backup dup failed: %ld\\n", PTR_ERR(backup_sepolicy));\n'
+                  '\t\t\tbackup_sepolicy = NULL;\n'
+                  '\t\t} else {\n'
+                  '\t\t\tbackup_sepolicy->sidtab = kzalloc(sizeof(*backup_sepolicy->sidtab), GFP_KERNEL);\n'
+                  '\t\t\tif (!backup_sepolicy->sidtab ||\n'
+                  '\t\t\t    policydb_load_isids(&backup_sepolicy->policydb, backup_sepolicy->sidtab)) {\n'
+                  '\t\t\t\tpr_err("sepol_answer: backup sidtab failed\\n");\n'
+                  '\t\t\t\tksu_destroy_sepolicy(backup_sepolicy);\n'
+                  '\t\t\t\tbackup_sepolicy = NULL;\n'
+                  '\t\t\t} else {\n'
+                  '\t\t\t\tpr_info("sepol_answer: backup sepolicy ready (granting=%d)\\n",\n'
+                  '\t\t\t\t\tbackup_sepolicy->latest_granting);\n'
+                  '\t\t\t}\n'
+                  '\t\t}\n'
+                  '\t}\n'
+                  '\tpol = ksu_dup_sepolicy(old_pol);')
+              if old not in s:
+                  raise SystemExit('rules.c backup anchor not found')
+              s = s.replace(old, blk, 1)
+              print('  rules.c: backup creation added')
+
+          if 'ksu_sepol_answer_init();' not in s:
+              idx = s.index('void apply_kernelsu_rules(void)')
+              brace = s.index('{', idx)
+              depth = 0
+              i = brace
+              while i < len(s):
+                  if s[i] == '{':
+                      depth += 1
+                  elif s[i] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          break
+                  i += 1
+              s = s[:i] + '\tksu_sepol_answer_init();\n' + s[i:]
+              print('  rules.c: init call added')
+          r.write_text(s)
+
+          a = root / 'feature' / 'selinux_hide_arm64.c'
+          s = a.read_text()
+          if 'patch_branches_selinux_transaction_write();' in s:
+              s = s.replace('patch_branches_selinux_transaction_write();',
+                            '/* answered by sepol_answer: keep transaction buffer intact */', 1)
+              a.write_text(s)
+              print('  arm64: transaction poison hook disabled')
           PY
-          grep -n -A2 'ksu_susfs_selinux_hide_init' "$f" | head -8
+          grep -n 'sepol_answer' kernel_workspace/common/drivers/kernelsu/core/unity.h kernel_workspace/common/drivers/kernelsu/selinux/rules.c | head -8
 
       - name: 启用 Seccomp 过滤模式
         run: |
