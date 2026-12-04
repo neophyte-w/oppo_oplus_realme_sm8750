@@ -419,15 +419,9 @@ jobs:
           r = root / 'selinux' / 'rules.c'
           s = r.read_text()
           if 'struct selinux_policy *backup_sepolicy;' not in s:
-              decl = 'void apply_kernelsu_rules(void);'
-              if decl in s:
-                  s = s.replace(decl, 'struct selinux_policy *backup_sepolicy;\n'
-                                      'void ksu_sepol_answer_init(void);\n' + decl, 1)
-              else:
-                  i = s.index('#include')
-                  s = s[:i] + 'struct selinux_policy *backup_sepolicy;\n' \
-                      'void ksu_sepol_answer_init(void);\n' + s[i:]
-              print('  rules.c: backup global added')
+              s = ('struct selinux_policy *backup_sepolicy;\n'
+                   'void ksu_sepol_answer_init(void);\n\n') + s
+              print('  rules.c: backup global prepended')
 
           if 'backup_sepolicy = ksu_dup_sepolicy(old_pol);' not in s:
               old = ('\told_pol = rcu_dereference_protected(selinux_state.policy, '
