@@ -394,14 +394,13 @@ jobs:
         if: inputs.ksu_type == 'sukisu'
         run: |
           set -e
-          src="$GITHUB_WORKSPACE/patches/sepol_answer.c"
           dst="kernel_workspace/common/drivers/kernelsu/feature/sepol_answer.c"
-          if [ ! -f "$src" ]; then
-            echo "::error::缺少 patches/sepol_answer.c"
+          url="https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/patches/sepol_answer.c"
+          if ! wget -q "$url" -O "$dst"; then
+            echo "::error::下载 patches/sepol_answer.c 失败: $url"
             exit 1
           fi
-          cp "$src" "$dst"
-          echo "  copied sepol_answer.c ($(wc -l < "$dst") lines)"
+          echo "  fetched sepol_answer.c ($(wc -l < "$dst") lines)"
           python3 - <<'PY'
           from pathlib import Path
 
